@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta charset="UTF-8">
     <title>TIMERTHING</title>
     <script src="https://cdn.tailwindcss.com"></script>
@@ -180,10 +181,17 @@
                 <div class="bg-zinc-900 rounded-2xl border border-zinc-800 p-6">
                     <h3 class="text-sm font-bold uppercase tracking-widest text-zinc-500 mb-4">Start List</h3>
                     <textarea id="nameInput" placeholder="Enter names (one per line)" class="w-full bg-black border border-zinc-800 rounded-xl p-3 text-sm focus:outline-none focus:border-red-600 h-32 mb-4"></textarea>
-                    <div class="flex gap-2">
-                        <input type="number" id="lapDist" value="400" class="w-20 bg-black border border-zinc-800 rounded-xl px-3 py-2 text-sm focus:outline-none" title="Lap Distance (m)">
-                        <button id="updateListBtn" class="flex-1 bg-zinc-100 text-black font-bold py-2 rounded-xl text-sm">UPDATE LIST</button>
+                    <div class="grid grid-cols-2 gap-3 mb-4">
+                        <div class="space-y-1">
+                            <label class="text-[8px] text-zinc-500 font-black uppercase tracking-widest">Lap Distance (m)</label>
+                            <input type="number" id="lapDist" value="400" class="w-full bg-black border border-zinc-800 rounded-xl px-3 py-2 text-sm focus:outline-none">
+                        </div>
+                        <div class="space-y-1">
+                            <label class="text-[8px] text-zinc-500 font-black uppercase tracking-widest">Min Split (s)</label>
+                            <input type="number" id="minSplitTimeInput" value="5" min="0" step="0.5" class="w-full bg-black border border-zinc-800 rounded-xl px-3 py-2 text-sm focus:outline-none">
+                        </div>
                     </div>
+                    <button id="updateListBtn" class="w-full bg-zinc-100 text-black font-black py-3 rounded-xl text-xs uppercase tracking-widest active:scale-95 transition-all">Apply Settings</button>
                 </div>
 
                 <!-- Leaderboard -->
@@ -215,8 +223,31 @@
         let currentHeat = 1;
         let heatData = {}; // { heatIdx: { startTime, stopTime } }
         let timerInterval;
+        // let activeRoomId = null; // Renamed from currentRoomId for clarity with localStorage - not used
         let currentRoomId = null;
         let managerLoggedIn = false;
+
+        // Cookie Helpers
+        function setCookie(name, value, days) {
+            let expires = "";
+            if (days) {
+                const date = new Date();
+                date.setTime(date.getTime() + (days * 24 * 60 * 60 * 1000));
+                expires = "; expires=" + date.toUTCString();
+            }
+            document.cookie = name + "=" + (value || "") + expires + "; path=/; SameSite=Strict";
+        }
+
+        function getCookie(name) {
+            const nameEQ = name + "=";
+            const ca = document.cookie.split(';');
+            for (let i = 0; i < ca.length; i++) {
+                let c = ca[i];
+                while (c.charAt(0) === ' ') c = c.substring(1, c.length);
+                if (c.indexOf(nameEQ) === 0) return c.substring(nameEQ.length, c.length);
+            }
+            return null;
+        }
 
         const MANUAL_IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
@@ -234,6 +265,7 @@
         const heatControlBar = document.getElementById('heatControlBar');
         const currentHeatDisplay = document.getElementById('currentHeatDisplay');
         const prevHeatBtn = document.getElementById('prevHeatBtn');
+        const audioStartBtn = document.getElementById('audioStartBtn');
         const nextHeatBtn = document.getElementById('nextHeatBtn');
         const finishHeatBtn = document.getElementById('finishHeatBtn');
 
@@ -248,6 +280,54 @@
             document.getElementById('listView').classList.remove('hidden');
             socket.emit('get-races');
         }
+
+        // Helper to update URL without refreshing
+        function setManagementUrl(type, id) {
+            const url = new URL(window.location.origin + window.location.pathname);
+            if (type && id) url.searchParams.set(type, id);
+            window.history.pushState({}, '', url);
+        }
+
+        // Function to initialize app state on page load
+        function initializeAppState() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const manageId = urlParams.get('manage');
+            const editId = urlParams.get('edit');
+
+            // Check for manager login persistence
+            const storedManagerLogin = getCookie('managerLoggedIn');
+            if (storedManagerLogin === 'true') {
+                managerLoggedIn = true;
+            }
+
+            // If URL has a management or edit parameter, prioritize it
+            if (manageId || editId) {
+                document.getElementById('setupView').classList.add('hidden');
+                if (managerLoggedIn) {
+                    if (editId) {
+                        editingPastRaceId = editId;
+                        socket.emit('get-race-data', editId);
+                    } else {
+                        currentRoomId = manageId;
+                        socket.emit('get-race-data', manageId);
+                    }
+                } else {
+                    // Force login if trying to access a room via URL
+                    document.getElementById('listView').classList.remove('hidden');
+                    showModal('manageModal');
+                }
+                return;
+            }
+
+            if (managerLoggedIn) {
+                document.getElementById('setupView').classList.add('hidden');
+                document.getElementById('adminDashboard').classList.remove('hidden');
+                socket.emit('get-races');
+            } else {
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', initializeAppState);
 
         function toggleLoginMenu() {
             document.getElementById('loginDropdown').classList.toggle('hidden');
@@ -321,11 +401,28 @@
         };
 
         socket.on('manager-login-success', () => {
+            setCookie('managerLoggedIn', 'true', 7); // Persist login state for 7 days
             managerLoggedIn = true;
             hideModal('manageModal');
-            document.getElementById('listView').classList.add('hidden');
-            document.getElementById('adminDashboard').classList.remove('hidden');
-            socket.emit('get-races');
+            
+            const urlParams = new URLSearchParams(window.location.search);
+            const manageId = urlParams.get('manage');
+            const editId = urlParams.get('edit');
+
+            // If they were trying to access a specific room, load it now
+            if (manageId || editId) {
+                if (editId) {
+                    editingPastRaceId = editId;
+                    socket.emit('get-race-data', editId);
+                } else {
+                    currentRoomId = manageId;
+                    socket.emit('get-race-data', manageId);
+                }
+            } else {
+                document.getElementById('listView').classList.add('hidden');
+                document.getElementById('adminDashboard').classList.remove('hidden');
+                socket.emit('get-races');
+            }
         });
 
         createBtn.onclick = () => {
@@ -375,18 +472,27 @@
             currentHeatDisplay.innerText = heatIdx;
             prevHeatBtn.disabled = heatIdx <= 1;
             clearInterval(timerInterval);
+            
+            // Prepare UI for new heat
+            startRaceBtn.classList.remove('hidden');
+            audioStartBtn.classList.remove('hidden');
+            stopRaceBtn.classList.add('hidden');
+            raceClock.innerText = "00:00.0";
+
             updateUI();
         });
 
         socket.on('room-created', (roomId, name) => {
             currentRoomId = roomId;
             document.getElementById('setupView').classList.add('hidden');
+            document.getElementById('setupView').classList.add('hidden'); // Ensure setupView is hidden
             document.getElementById('listView').classList.add('hidden');
             document.getElementById('adminDashboard').classList.add('hidden');
             hideModal('createRaceModal');
             document.getElementById('roomDash').style.display = 'flex';
             document.getElementById('codeDisplay').innerText = roomId;
             document.getElementById('activeRaceName').innerText = name;
+            setManagementUrl('manage', roomId); // Update URL on creation
             isHeatsEnabled = false;
             currentHeat = 1;
             heatData = {};
@@ -463,6 +569,11 @@
             endRaceBtn.classList.remove('hidden');
             finishHeatBtn.classList.add('hidden');
             manualSplitBtn.classList.add('hidden');
+
+            // Allow starting again (e.g. for next heat or restart)
+            startRaceBtn.classList.remove('hidden');
+            audioStartBtn.classList.remove('hidden');
+
             updateUI();
         });
 
@@ -473,6 +584,7 @@
             isHeatsEnabled = false;
             finishHeatBtn.classList.add('hidden');
             currentHeat = 1;
+            setManagementUrl(); // Clear management params from URL
             heatData = {};
             toggleHeatsBtn.innerText = "ENABLE HEATS";
             heatControlBar.classList.add('hidden');
@@ -491,10 +603,11 @@
             if (confirm("End race and save final results to database?")) {
                 socket.emit('end-race', currentRoomId, {
                     startList,
-                    allSplits,
+                    allSplits, // allSplits now contains images for manager, but server will strip for permanent record
                     raceStartTime,
                     raceStopTime,
                     lapDist: parseFloat(document.getElementById('lapDist').value) || 400,
+                    minSplitTime: parseFloat(document.getElementById('minSplitTimeInput').value) || 5,
                     isHeatsEnabled,
                     heatData
                 });
@@ -506,11 +619,12 @@
                 socket.emit('update-race', {
                     id: editingPastRaceId,
                     name: document.getElementById('activeRaceName').innerText || "Updated Race",
-                    startList,
-                    allSplits,
+                    startList, 
+                    allSplits, // allSplits now contains images for manager, but server will strip for permanent record
                     raceStartTime,
                     raceStopTime,
                     lapDist: parseFloat(document.getElementById('lapDist').value) || 400,
+                    minSplitTime: parseFloat(document.getElementById('minSplitTimeInput').value) || 5,
                     isHeatsEnabled,
                     heatData
                 });
@@ -523,13 +637,13 @@
         });
 
         window.loadRaceForEdit = (id) => {
+            editingPastRaceId = id; // Set this flag before emitting
+            setManagementUrl('edit', id); // Update URL for editing
             socket.emit('get-race-data', id);
         };
 
-        // Audio Logic
         const marksBtn = document.getElementById('marksBtn');
         const setBtn = document.getElementById('setBtn');
-        const audioStartBtn = document.getElementById('audioStartBtn');
         const falseStartBtn = document.getElementById('falseStartBtn');
         const audioTarget = document.getElementById('audioTarget');
 
@@ -572,38 +686,128 @@
         });
 
         socket.on('race-data-loaded', (race) => {
-            editingPastRaceId = race._id;
-            startList = race.startList || [];
-            allSplits = race.allSplits || [];
-            raceStartTime = race.raceStartTime;
-            raceStopTime = race.raceStopTime;
-            isHeatsEnabled = race.isHeatsEnabled || false;
-            heatData = race.heatData || {};
-            currentHeat = 1;
-            
-            toggleHeatsBtn.innerText = isHeatsEnabled ? "DISABLE HEATS" : "ENABLE HEATS";
-            heatControlBar.classList.toggle('hidden', !isHeatsEnabled);
-            currentHeatDisplay.innerText = currentHeat;
+            // Determine if we are loading a past race for editing or re-entering a live room
+            const isEditingPastRace = editingPastRaceId !== null; // editingPastRaceId is set by loadRaceForEdit
 
-            document.getElementById('lapDist').value = race.lapDist || 400;
-            nameInput.value = startList.join('\n');
-            document.getElementById('activeRaceName').innerText = race.name;
-            
-            document.getElementById('adminDashboard').classList.add('hidden');
-            document.getElementById('roomDash').style.display = 'flex';
-            document.getElementById('codeDisplay').innerText = "EDIT MODE";
-            
-            // Adjust UI for Edit Mode
-            startRaceBtn.classList.add('hidden');
-            stopRaceBtn.classList.add('hidden');
-            endRaceBtn.classList.add('hidden');
-            saveEditBtn.classList.remove('hidden');
-            manualSplitBtn.classList.remove('hidden');
-            raceClock.classList.remove('hidden');
-            const activeStart = isHeatsEnabled ? heatData[currentHeat]?.startTime : raceStartTime;
-            const activeStop = isHeatsEnabled ? heatData[currentHeat]?.stopTime : raceStopTime;
-            if (activeStart && activeStop) raceClock.innerText = formatTime(activeStop - activeStart);
-            
+            // Normalize timestamps to numbers (handles ISO strings from DB)
+            raceStartTime = race.raceStartTime ? new Date(race.raceStartTime).getTime() : null;
+            raceStopTime = race.raceStopTime ? new Date(race.raceStopTime).getTime() : null;
+            allSplits = (race.allSplits || []).map(s => ({ ...s, timestamp: new Date(s.timestamp).getTime() }));
+            heatData = race.heatData || {};
+            Object.keys(heatData).forEach(h => {
+                if (heatData[h].startTime) heatData[h].startTime = new Date(heatData[h].startTime).getTime();
+                if (heatData[h].stopTime) heatData[h].stopTime = new Date(heatData[h].stopTime).getTime();
+            });
+
+            if (isEditingPastRace) {
+                // Existing logic for editing past races
+                startList = race.startList || [];
+                isHeatsEnabled = race.isHeatsEnabled || false;
+                currentHeat = 1; // Reset to 1 for editing context
+
+                toggleHeatsBtn.innerText = isHeatsEnabled ? "DISABLE HEATS" : "ENABLE HEATS";
+                heatControlBar.classList.toggle('hidden', !isHeatsEnabled);
+                currentHeatDisplay.innerText = currentHeat;
+
+                document.getElementById('lapDist').value = race.lapDist || 400;
+                document.getElementById('minSplitTimeInput').value = race.minSplitTime !== undefined ? race.minSplitTime : 5;
+                nameInput.value = startList.join('\n');
+                document.getElementById('activeRaceName').innerText = race.name;
+
+                document.getElementById('adminDashboard').classList.add('hidden');
+                document.getElementById('roomDash').style.display = 'flex';
+                document.getElementById('codeDisplay').innerText = "EDIT MODE";
+
+                // Adjust UI for Edit Mode
+                startRaceBtn.classList.add('hidden');
+                stopRaceBtn.classList.add('hidden');
+                endRaceBtn.classList.add('hidden');
+                saveEditBtn.classList.remove('hidden'); // Only visible in edit mode
+                manualSplitBtn.classList.remove('hidden');
+                raceClock.classList.remove('hidden');
+                const activeStart = isHeatsEnabled ? heatData[currentHeat]?.startTime : raceStartTime;
+                const activeStop = isHeatsEnabled ? heatData[currentHeat]?.stopTime : raceStopTime;
+                if (activeStart && activeStop) raceClock.innerText = formatTime(activeStop - activeStart);
+
+            } else {
+                // Logic for re-entering a live room (currentRoomId would be set from localStorage)
+                currentRoomId = race.roomId || race._id; 
+                startList = race.startList || [];
+                isHeatsEnabled = race.isHeatsEnabled || false;
+                currentHeat = race.currentHeat || 1; // Use the actual current heat from the server
+
+                toggleHeatsBtn.innerText = isHeatsEnabled ? "DISABLE HEATS" : "ENABLE HEATS";
+                heatControlBar.classList.toggle('hidden', !isHeatsEnabled);
+                currentHeatDisplay.innerText = currentHeat;
+
+                document.getElementById('lapDist').value = race.lapDist || 400;
+                document.getElementById('minSplitTimeInput').value = race.minSplitTime !== undefined ? race.minSplitTime : 5;
+                nameInput.value = startList.join('\n');
+                document.getElementById('activeRaceName').innerText = race.name;
+
+                document.getElementById('setupView').classList.add('hidden');
+                document.getElementById('listView').classList.add('hidden');
+                document.getElementById('adminDashboard').classList.add('hidden');
+                document.getElementById('roomDash').style.display = 'flex';
+                document.getElementById('codeDisplay').innerText = currentRoomId;
+
+                const viewerUrl = `${window.location.origin}/viewer.html?room=${currentRoomId}`;
+                document.getElementById('viewerCode').innerText = viewerUrl;
+                document.getElementById('viewerCode').onclick = () => {
+                    navigator.clipboard.writeText(viewerUrl);
+                    alert("Viewer link copied to clipboard!");
+                };
+
+                // Adjust UI for Live Room
+                saveEditBtn.classList.add('hidden'); // Not in edit mode
+                manualSplitBtn.classList.remove('hidden');
+                raceClock.classList.remove('hidden');
+
+                // Set race control buttons based on race state
+                if (raceStartTime && !raceStopTime) { // Race is active
+                    isRaceStopped = false;
+                    startRaceBtn.classList.add('hidden');
+                    audioStartBtn.classList.add('hidden');
+                    stopRaceBtn.classList.remove('hidden');
+                    endRaceBtn.classList.add('hidden');
+                    falseStartBtn.classList.remove('hidden');
+                    if (isHeatsEnabled) finishHeatBtn.classList.remove('hidden');
+                    
+                    clearInterval(timerInterval);
+                    timerInterval = setInterval(() => {
+                        const activeStart = isHeatsEnabled ? heatData[currentHeat]?.startTime : raceStartTime;
+                        if (!activeStart) return;
+                        const diff = Date.now() - activeStart;
+                        raceClock.innerText = formatTime(diff);
+                    }, 100);
+
+                } else if (raceStartTime && raceStopTime) { // Race is stopped
+                    isRaceStopped = true;
+                    startRaceBtn.classList.remove('hidden');
+                    audioStartBtn.classList.remove('hidden');
+                    stopRaceBtn.classList.add('hidden');
+                    endRaceBtn.classList.remove('hidden');
+                    falseStartBtn.classList.add('hidden');
+                    finishHeatBtn.classList.add('hidden');
+                    manualSplitBtn.classList.add('hidden'); // Manual split only during active race
+
+                    clearInterval(timerInterval);
+                    const activeStart = isHeatsEnabled ? heatData[currentHeat]?.startTime : raceStartTime;
+                    const activeStop = isHeatsEnabled ? heatData[currentHeat]?.stopTime : raceStopTime;
+                    if (activeStart && activeStop) raceClock.innerText = formatTime(activeStop - activeStart);
+
+                } else { // Race not started yet
+                    isRaceStopped = false;
+                    startRaceBtn.classList.remove('hidden');
+                    audioStartBtn.classList.remove('hidden');
+                    stopRaceBtn.classList.add('hidden');
+                    endRaceBtn.classList.add('hidden');
+                    falseStartBtn.classList.add('hidden');
+                    finishHeatBtn.classList.add('hidden');
+                    manualSplitBtn.classList.add('hidden');
+                    raceClock.innerText = "00:00.0";
+                }
+            }
             updateUI();
         });
 
@@ -623,12 +827,16 @@
 
         updateListBtn.onclick = () => {
             startList = nameInput.value.split('\n').map(n => n.trim()).filter(n => n);
+            const minSplit = parseFloat(document.getElementById('minSplitTimeInput').value) || 0;
+            if (currentRoomId) {
+                socket.emit('set-min-split-time', currentRoomId, minSplit);
+            }
             updateUI();
         };
 
         socket.on('new-split', (data) => {
             const split = {
-                id: Date.now() + Math.random(),
+                id: data.splitId, // Use server-generated splitId
                 timestamp: data.timestamp,
                 image: data.image,
                 runnerNames: [],
@@ -778,21 +986,13 @@
                 `;
             }).join('');
 
-            // Sync to viewers (Strip images for privacy and bandwidth)
-            const cleanSplits = allSplits.map(s => ({
-                id: s.id,
-                timestamp: s.timestamp,
-                runnerNames: s.runnerNames,
-                heatIndex: s.heatIndex,
-                image: null // Explicitly remove images
-            }));
-
+            // Sync to viewers
             if (currentRoomId) {
                 socket.emit('sync-to-viewers', {
                     roomId: currentRoomId,
                     name: document.getElementById('activeRaceName').innerText,
                     startList,
-                    allSplits: cleanSplits,
+                    allSplits, // Send full allSplits to server, server will strip images for viewers
                     raceStartTime,
                     raceStopTime,
                     isStopped: isRaceStopped,
@@ -854,7 +1054,14 @@
             }
         };
 
+        // Logout button handler
+        document.querySelector('#adminDashboard button[onclick="location.reload()"]').onclick = () => {
+            setCookie('managerLoggedIn', '', -1); // Clear the authentication cookie
+            setManagementUrl(); // Clear all params
+            location.reload();
+        };
         function formatTime(ms) {
+            if (!ms || ms < 0) return "00:00.0";
             const totalSecs = ms / 1000;
             const mins = Math.floor(totalSecs / 60);
             const secs = (totalSecs % 60).toFixed(1);
